@@ -26,7 +26,7 @@ const TextEditor = () => {
   const setContents = useFile(state => state.setContents);
   const setError = useFile(state => state.setError);
   const jsonSchema = useFile(state => state.jsonSchema);
-  const getHasChanges = useFile(state => state.getHasChanges);
+  const isSessionLoaded = useFile(state => state.isSessionLoaded);
   const theme = useConfig(state => (state.darkmodeEnabled ? "vs-dark" : "light"));
   const fileType = useFile(state => state.format);
   const jsonDefaults = (monaco?.languages as any)?.json?.jsonDefaults as
@@ -51,29 +51,19 @@ const TextEditor = () => {
     });
   }, [jsonDefaults, jsonSchema]);
 
-  React.useEffect(() => {
-    const beforeunload = (e: BeforeUnloadEvent) => {
-      if (getHasChanges()) {
-        const confirmationMessage =
-          "Unsaved changes, if you leave before saving  your changes will be lost";
-
-        (e || window.event).returnValue = confirmationMessage; //Gecko + IE
-        return confirmationMessage;
-      }
-    };
-
-    window.addEventListener("beforeunload", beforeunload);
-
-    return () => {
-      window.removeEventListener("beforeunload", beforeunload);
-    };
-  }, [getHasChanges]);
-
   const handleMount: OnMount = useCallback(editor => {
     editor.onDidPaste(() => {
       editor.getAction("editor.action.formatDocument")?.run();
     });
   }, []);
+
+  if (!isSessionLoaded) {
+    return (
+      <StyledEditorWrapper>
+        <LoadingOverlay visible />
+      </StyledEditorWrapper>
+    );
+  }
 
   return (
     <StyledEditorWrapper>
@@ -97,6 +87,7 @@ const TextEditor = () => {
 export default TextEditor;
 
 const StyledEditorWrapper = styled.div`
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;

@@ -4,6 +4,7 @@ import { toast } from "react-hot-toast";
 import { create } from "zustand";
 import exampleJson from "../data/example.json";
 import { FileFormat } from "../enums/file.enum";
+import { loadEditorSession, saveEditorSession } from "../lib/utils/editorSessionStorage";
 import { isIframe } from "../lib/utils/helpers";
 import { contentToJson, jsonToContent } from "../lib/utils/jsonAdapter";
 import useConfig from "./useConfig";
@@ -15,6 +16,7 @@ type SetContents = {
   contents?: string;
   hasChanges?: boolean;
   skipUpdate?: boolean;
+  skipPersist?: boolean;
   format?: FileFormat;
 };
 
@@ -27,12 +29,12 @@ interface JsonActions {
   setError: (error: string | null) => void;
   setHasChanges: (hasChanges: boolean) => void;
   setContents: (data: SetContents) => void;
-  fetchUrl: (url: string) => void;
+  fetchUrl: (url: string) => Promise<void>;
   setFormat: (format: FileFormat) => void;
   clear: () => void;
   setFile: (fileData: File) => void;
   setJsonSchema: (jsonSchema: object | null) => void;
-  checkEditorSession: (url: Query, widget?: boolean) => void;
+  checkEditorSession: (url: Query, widget?: boolean) => Promise<void>;
 }
 
 export type File = {
@@ -54,6 +56,7 @@ const initialStates = {
   error: null as any,
   hasChanges: false,
   jsonSchema: null as object | null,
+  isSessionLoaded: false,
 };
 
 export type FileStates = typeof initialStates;
@@ -97,7 +100,13 @@ const useFile = create<FileStates & JsonActions>()((set, get) => ({
       console.warn("The content was unable to be converted, so it was cleared instead.");
     }
   },
-  setContents: async ({ contents, hasChanges = true, skipUpdate = false, format }) => {
+  setContents: async ({
+    contents,
+    hasChanges = true,
+    skipUpdate = false,
+    skipPersist = false,
+    format,
+  }) => {
     try {
       set({
         ...(contents && { contents }),
@@ -106,16 +115,19 @@ const useFile = create<FileStates & JsonActions>()((set, get) => ({
         format: format ?? get().format,
       });
 
-      const isFetchURL = window.location.href.includes("?");
+      const isFetchURL = new URLSearchParams(window.location.search).has("json");
+      const shouldPersist = !!contents && !skipPersist && !isIframe() && !isFetchURL;
+
+      // Persist the exact editor string before parsing it for the graph. This
+      // keeps a 10 MB document (and the IndexedDB write) off the parsing path,
+      // so autosave still completes within the required 500ms window.
+      if (shouldPersist) {
+        saveEditorSession(contents, get().format);
+      }
+
       const json = await contentToJson(get().contents, get().format);
 
       if (!useConfig.getState().liveTransformEnabled && skipUpdate) return;
-
-      if (get().hasChanges && contents && contents.length < 80_000 && !isIframe() && !isFetchURL) {
-        sessionStorage.setItem("content", contents);
-        sessionStorage.setItem("format", get().format);
-        set({ hasChanges: true });
-      }
 
       debouncedUpdateJson(json);
     } catch (error: any) {
@@ -139,18 +151,27 @@ const useFile = create<FileStates & JsonActions>()((set, get) => ({
       toast.error("Failed to fetch document from URL!");
     }
   },
-  checkEditorSession: (url, widget) => {
-    if (url && typeof url === "string" && isURL(url)) {
-      return get().fetchUrl(url);
+  checkEditorSession: async (url, widget) => {
+    try {
+      if (url && typeof url === "string" && isURL(url)) {
+        await get().fetchUrl(url);
+        return;
+      }
+
+      let contents = defaultJson;
+      let format: FileFormat | null = null;
+      const session = widget ? null : await loadEditorSession();
+
+      if (session) {
+        contents = session.content;
+        format = session.format;
+      }
+
+      if (format) set({ format });
+      get().setContents({ contents, hasChanges: false, skipPersist: true });
+    } finally {
+      set({ isSessionLoaded: true });
     }
-
-    let contents = defaultJson;
-    const sessionContent = sessionStorage.getItem("content") as string | null;
-    const format = sessionStorage.getItem("format") as FileFormat | null;
-    if (sessionContent && !widget) contents = sessionContent;
-
-    if (format) set({ format });
-    get().setContents({ contents, hasChanges: false });
   },
 }));
 
